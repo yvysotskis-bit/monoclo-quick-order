@@ -22,3 +22,10 @@ include_config_on_deploy = true
 
 [webhooks]
 api_version = "2025-10"
+
+# Оголошення мережевого доступу (вимога Shopify з 8 грудня 2026).
+# Код застосунку на вітрині звертається лише до App Proxy (той самий домен магазину),
+# тому зовнішніх джерел немає. Єдиний зовнішній перехід — сторінка оформлення GetCheckout.
+[network_access]
+allowed_sources = []
+allowed_navigation_hosts = ["get-checkout.com"]
