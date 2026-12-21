@@ -196,3 +196,23 @@ test('тижневий звіт: форма, попит, тест і менед�
   assert.match(text, /Кнопка<\/b> · триває/);
   assert.match(buildWeeklyReport([], extra), /Замовлень за цей період не було[\s\S]*Форма на сайті/);
 });
+
+test('/crm: повторна передача замовлення в KeyCRM без дубля; невідомий номер', async () => {
+  const { app, fetchFn, store } = makeApp({ cfg: { keycrmToken: 'crm' } });
+  fetchFn.fail.keycrm = true;
+  await submit(app, goodBody());
+  const order = store.getOrder(1);
+  assert.equal(order.crm_order_id, null);
+  const posts = () => fetchFn.crm().filter((c) => c.method === 'POST' && c.url.endsWith('/v1/order'));
+  await say(app, `/crm ${order.order_number}`);
+  assert.match(texts(fetchFn).at(-1), /Не вдалося передати/);
+  fetchFn.fail.keycrm = false;
+  await say(app, `/crm #${order.order_number}`);
+  assert.match(texts(fetchFn).at(-1), /передано в KeyCRM \(№ 777\)/);
+  assert.equal(store.getOrder(1).crm_state, 'sent');
+  const created = posts().length;
+  await say(app, `/crm ${order.order_number}`);
+  assert.equal(posts().length, created);
+  await say(app, '/crm 19990101-000000');
+  assert.match(texts(fetchFn).at(-1), /не знайдено/);
+});

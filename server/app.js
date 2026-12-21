@@ -571,6 +571,23 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
 
   // Команди менеджера в робочій групі: /digest, /ab, /funnel, /widget
   async function managerCommand(m) {
+    // /crm 20261220-125615: повторна передача замовлення в KeyCRM (якщо воно там уже є, дубль не створюється)
+    const crm = /^\/crm(?:@\w+)?\s+#?([\w-]+)\s*$/i.exec(String(m.text || '').trim());
+    if (crm) {
+      const say = (text) => telegram.sendText(text, { replyTo: m.message_id });
+      const order = store.findByNumber(crm[1]);
+      if (!order) await say(`Замовлення #${escapeHtml(crm[1])} не знайдено.`);
+      else if (!keycrm) await say('KeyCRM не підключено.');
+      else {
+        store.resetCrm(order.id);
+        const ok = await deliverCrm(store.getOrder(order.id));
+        const fresh = store.getOrder(order.id);
+        await say(ok
+          ? `✅ Замовлення #${order.order_number} передано в KeyCRM (№ ${fresh.crm_order_id}).`
+          : `⚠️ Не вдалося передати #${order.order_number} у KeyCRM: ${escapeHtml(fresh.crm_error || 'спробуйте ще раз за хвилину')}. Бот повторить спробу сам.`);
+      }
+      return true;
+    }
     const match = /^\/(digest|ab|funnel|widget)(?:@\w+)?(?:\s+(\d+))?\s*$/i.exec(String(m.text || '').trim());
     if (!match) return false;
     const cmd = match[1].toLowerCase();

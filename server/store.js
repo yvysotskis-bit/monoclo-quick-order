@@ -301,6 +301,11 @@ export class Store {
       crmOrderId, id);
   }
 
+  // Менеджер попросив передати замовлення в KeyCRM ще раз: лічильник спроб починається заново
+  resetCrm(id) {
+    this.run("UPDATE orders SET crm_state = 'pending', crm_order_id = NULL, crm_attempts = 0, crm_error = NULL, crm_next_at = NULL WHERE id = ?", id);
+  }
+
   markCrmSkipped(id) {
     this.run("UPDATE orders SET crm_state = 'skipped' WHERE id = ?", id);
   }
