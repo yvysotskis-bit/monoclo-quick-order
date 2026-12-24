@@ -118,7 +118,17 @@ export function buildDailyDigest({ orders, payments = [], counts, currency = 'UA
     [counts.storageSoon, '⚠️ З них скоро платне зберігання'],
   ].filter(([n]) => n > 0);
   if (todo.length) lines.push(...todo.map(([n, label]) => `${label}: <b>${n}</b>`));
-  else lines.push('Усе опрацьовано 👌');
+  else if (!counts.crmStuck?.n) lines.push('Усе опрацьовано 👌');
+  if (counts.crmStuck?.n) {
+    const { n, numbers } = counts.crmStuck;
+    lines.push(
+      '',
+      `🔁 Не передано в KeyCRM: <b>${n}</b>`,
+      ...numbers.map((num) => `<code>/crm ${escapeHtml(num)}</code>`),
+      ...(n > numbers.length ? [`…і ще ${n - numbers.length}`] : []),
+      'Натисніть на команду, щоб скопіювати, і надішліть її сюди.',
+    );
+  }
   return lines.join('\n');
 }
 
@@ -153,4 +163,11 @@ export function buildAbReport(summary) {
     `🧪 <b>${escapeHtml(e.title)}</b>${e.winner ? ` · переможець: «${escapeHtml(e.labels?.[e.winner] || e.winner)}»` : ' · триває'}`,
     ...Object.entries(e.variants).map(([v, s]) => `${escapeHtml(e.labels?.[v] || v)}: ${s.rate}% (${s.conversions} із ${s.views})`),
   ].join('\n')).join('\n\n');
+}
+
+// Чого хотіли, але не було в наявності: підказка для закупівлі
+export function buildDemandReport(rows, days) {
+  const title = `📉 <b>Хотіли, але немає в наявності · ${days} ${plural(days, 'день', 'дні', 'днів')}</b>`;
+  if (!rows.length) return `${title}\n\nЗа цей час ніхто не натискав на розмір чи колір, якого немає.`;
+  return [title, '', ...rows.map((d, i) => `${i + 1}. ${escapeHtml(d.product)}, ${escapeHtml(d.variant)}: <b>${d.n}</b>`), '', 'Число показує, скільки разів натиснули на відсутній варіант.'].join('\n');
 }

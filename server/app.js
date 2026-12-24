@@ -46,6 +46,7 @@ import {
   parseAmountKopecks,
   PAYMENT_KIND,
   buildReminder,
+  buildUnpaidReminder,
   buildStorageReminder,
   buildReceivedMessage,
   newOrderKeyboard,
@@ -53,7 +54,7 @@ import {
   statusKeyboard,
 } from './message.js';
 import { buildDigestWidget } from './widget.js';
-import { buildAbReport, buildDailyDigest, buildFunnelReport, buildWeeklyReport } from './report.js';
+import { buildAbReport, buildDailyDigest, buildFunnelReport, buildWeeklyReport, buildDemandReport } from './report.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
 const PROXY_MAX_AGE_SEC = 10 * 60;
@@ -219,9 +220,17 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
       } catch (err) {
         log.error('keycrm create failed', err.message);
         const gaveUp = store.markCrmFailed(order.id, err.message, now().getTime());
-        if (gaveUp) {
+        const retryButton = { inline_keyboard: [[{ text: '🔁 Передати в KeyCRM ще раз', callback_data: `crm:${order.id}` }]] };
+        // KeyCRM не приймає ключ: повтори не допоможуть, тому кажемо про це одразу (не частіше ніж раз на 6 годин)
+        const denied = err.status === 401 || err.status === 403;
+        if (denied && now().getTime() - Number(store.getMeta('crm_auth_alert') || 0) >= 6 * 3600e3) {
+          store.setMeta('crm_auth_alert', now().getTime());
           await telegram
-            .sendText(`⚠️ Не вдалося передати замовлення #${order.order_number} у KeyCRM. Додайте його вручну.`, { replyTo: order.tg_message_id || undefined })
+            .sendText('🔑 <b>KeyCRM не приймає ключ доступу</b>: замовлення туди не передаються. Оновіть <code>KEYCRM_API_KEY</code> у Render (Environment). Після цього бот сам передасть усе, що накопичилось.', { replyTo: order.tg_message_id || undefined, replyMarkup: retryButton })
+            .catch(() => {});
+        } else if (gaveUp) {
+          await telegram
+            .sendText(`⚠️ Не вдалося передати замовлення #${order.order_number} у KeyCRM. Спробуйте кнопкою нижче або додайте його вручну.`, { replyTo: order.tg_message_id || undefined, replyMarkup: retryButton })
             .catch(() => {});
         }
         return false;
@@ -570,25 +579,26 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
   }
 
   // Команди менеджера в робочій групі: /digest, /ab, /funnel, /widget
+  // Повторна передача в KeyCRM на прохання менеджера; повертає текст відповіді
+  async function resendCrm(order) {
+    if (!keycrm) return 'KeyCRM не підключено.';
+    store.resetCrm(order.id);
+    const ok = await deliverCrm(store.getOrder(order.id));
+    const fresh = store.getOrder(order.id);
+    return ok
+      ? `✅ Замовлення #${order.order_number} передано в KeyCRM (№ ${fresh.crm_order_id}).`
+      : `⚠️ Не вдалося передати #${order.order_number} у KeyCRM: ${escapeHtml(fresh.crm_error || 'спробуйте ще раз за хвилину')}. Бот повторить спробу сам.`;
+  }
+
   async function managerCommand(m) {
     // /crm 20261220-125615: повторна передача замовлення в KeyCRM (якщо воно там уже є, дубль не створюється)
     const crm = /^\/crm(?:@\w+)?\s+#?([\w-]+)\s*$/i.exec(String(m.text || '').trim());
     if (crm) {
-      const say = (text) => telegram.sendText(text, { replyTo: m.message_id });
       const order = store.findByNumber(crm[1]);
-      if (!order) await say(`Замовлення #${escapeHtml(crm[1])} не знайдено.`);
-      else if (!keycrm) await say('KeyCRM не підключено.');
-      else {
-        store.resetCrm(order.id);
-        const ok = await deliverCrm(store.getOrder(order.id));
-        const fresh = store.getOrder(order.id);
-        await say(ok
-          ? `✅ Замовлення #${order.order_number} передано в KeyCRM (№ ${fresh.crm_order_id}).`
-          : `⚠️ Не вдалося передати #${order.order_number} у KeyCRM: ${escapeHtml(fresh.crm_error || 'спробуйте ще раз за хвилину')}. Бот повторить спробу сам.`);
-      }
+      await telegram.sendText(order ? await resendCrm(order) : `Замовлення #${escapeHtml(crm[1])} не знайдено.`, { replyTo: m.message_id });
       return true;
     }
-    const match = /^\/(digest|ab|funnel|widget)(?:@\w+)?(?:\s+(\d+))?\s*$/i.exec(String(m.text || '').trim());
+    const match = /^\/(digest|ab|funnel|widget|demand)(?:@\w+)?(?:\s+(\d+))?\s*$/i.exec(String(m.text || '').trim());
     if (!match) return false;
     const cmd = match[1].toLowerCase();
     const reply = (text) => telegram.sendText(text, { replyTo: m.message_id });
@@ -597,6 +607,10 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     if (cmd === 'funnel') {
       const days = Math.min(Math.max(Number(match[2]) || 7, 1), 90);
       await reply(buildFunnelReport(store.funnelSince(dateKey(new Date(now().getTime() - (days - 1) * 24 * 3600e3), config.timezone)), days));
+    }
+    if (cmd === 'demand') {
+      const days = Math.min(Math.max(Number(match[2]) || 30, 1), 90);
+      await reply(buildDemandReport(store.demandSince(dateKey(new Date(now().getTime() - (days - 1) * 24 * 3600e3), config.timezone), 15), days));
     }
     if (cmd === 'widget') {
       // Пробний віджет (новий формат Telegram): якщо бот чи застосунок його ще не підтримує, пояснюємо це текстом
@@ -632,6 +646,13 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     if (confirmed) {
       store.deleteMeta(`ttn_ambiguous:${confirmed[1]}`);
       return createTtn({ ...query, data: `ttn:${confirmed[1]}`, confirmed: true });
+    }
+    const crmRetry = /^crm:(\d+)$/.exec(query.data || '');
+    if (crmRetry) {
+      const order = store.getOrder(Number(crmRetry[1]));
+      await telegram.answerCallback(query.id, order ? 'Передаю в KeyCRM…' : 'Замовлення не знайдено').catch(() => {});
+      if (order) await telegram.sendText(await resendCrm(order), { replyTo: query.message.message_id }).catch(() => {});
+      return { ok: true };
     }
     if (/^cert:/.test(query.data || '')) { await certificates.callback(query, actorName(query.from)); return { ok: true }; }
 
@@ -1040,6 +1061,26 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     }
   }
 
+  // Рахунок виставили, а клієнт не оплатив: одне нагадування менеджеру з готовим текстом (лише в робочий час)
+  async function sendUnpaidReminders(date) {
+    const hours = config.payReminderHours ?? 3;
+    if (!monobank || !(hours > 0) || !isWorkingTime(date, config)) return;
+    const nowMs = date.getTime();
+    for (const payment of store.unpaidToRemind(nowMs - hours * 3600e3, nowMs - config.payValiditySeconds * 1000)) {
+      const order = store.getOrder(payment.order_id);
+      if (!order) continue;
+      try {
+        await telegram.sendText(buildUnpaidReminder({
+          orderNumber: order.order_number, amountCents: payment.amount, kind: payment.kind, url: payment.url,
+          hours: Math.max(Math.floor((nowMs - payment.created_at) / 3600e3), 1),
+        }), { replyTo: order.tg_message_id || undefined });
+        store.markPaymentReminded(payment.id, nowMs);
+      } catch (err) {
+        log.error('unpaid reminder failed', err.message);
+      }
+    }
+  }
+
   // Опитування НП: коли посилка у відділенні (код 7/8) і за добу до платного зберігання, нагадуємо менеджеру
   // Код 3 («номер не знайдено») не кінцевий: щойно створену накладну Нова пошта інколи ще не бачить
   const NP_FINAL_CODES = ['2', '9', '10', '11', '102', '103', '105', '106'];
@@ -1120,13 +1161,17 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     return buildDailyDigest({
       orders: store.ordersSince(nowMs - DAY_MS),
       payments: store.paidSince(nowMs - DAY_MS),
-      counts: store.digestCounts({
-        since: nowMs - 30 * DAY_MS,
-        // «Оплачено без ТТН» має сенс лише для свіжих замовлень: старі давно відправлені поза ботом
-        ttnSince: nowMs - 14 * DAY_MS,
-        payValidSince: nowMs - config.payValiditySeconds * 1000,
-        storageBy: dateKey(new Date(nowMs + DAY_MS), config.timezone),
-      }),
+      counts: {
+        ...store.digestCounts({
+          since: nowMs - 30 * DAY_MS,
+          // «Оплачено без ТТН» має сенс лише для свіжих замовлень: старі давно відправлені поза ботом
+          ttnSince: nowMs - 14 * DAY_MS,
+          payValidSince: nowMs - config.payValiditySeconds * 1000,
+          storageBy: dateKey(new Date(nowMs + DAY_MS), config.timezone),
+        }),
+        // Свіжі замовлення ще в дорозі до KeyCRM, тому рахуємо лише ті, що чекають понад 10 хвилин
+        crmStuck: keycrm ? store.crmStuck(nowMs - 30 * DAY_MS, nowMs - 10 * 60_000) : null,
+      },
       currency: config.currency,
       dayLabel: formatDayMonth(date, config.timezone),
     });
@@ -1173,6 +1218,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
       ['ttn', async () => { for (const order of store.ttnNotInCrm()) await syncTtnToCrm(order.id); }],
       ['prompts', async () => store.pruneOldPrompts(date.getTime() - PROMPT_TTL_MS)],
       ['reminders', () => sendReminders(date)],
+      ['unpaid', () => sendUnpaidReminders(date)],
       ['report', () => sendWeeklyReport(date)],
       ['digest', () => sendDailyDigest(date)],
     ]);

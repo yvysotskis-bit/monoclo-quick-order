@@ -138,6 +138,8 @@ export function loadConfig(env = process.env) {
     // Ранкове зведення для менеджера: година за київським часом; вимкнути — DIGEST_ENABLED=false
     digestEnabled: optional('DIGEST_ENABLED') !== 'false',
     digestHour: number('DIGEST_HOUR', 9),
+    // Через скільки годин нагадати менеджеру про неоплачений рахунок (0 вимикає)
+    payReminderHours: number('PAY_REMINDER_HOURS', 3),
     // Після отримання посилки бот дає менеджеру готовий текст із проханням про відгук; вимкнути — REVIEW_ASK=false
     reviewAsk: optional('REVIEW_ASK') !== 'false',
 

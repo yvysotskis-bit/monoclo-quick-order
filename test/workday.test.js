@@ -216,3 +216,54 @@ test('/crm: повторна передача замовлення в KeyCRM б�
   await say(app, '/crm 19990101-000000');
   assert.match(texts(fetchFn).at(-1), /не знайдено/);
 });
+
+test('KeyCRM відхиляє ключ: сигнал одразу й один раз, кнопка повтору, рядок у зведенні', async () => {
+  const { app, fetchFn, store, now } = makeApp({ cfg: { keycrmToken: 'crm' } });
+  const real = fetchFn.fail;
+  fetchFn.fail.keycrm = true;
+  fetchFn.fail.keycrmStatus = 401;
+  await submit(app, goodBody());
+  await app.tick();
+  const alerts = () => fetchFn.tg('sendMessage').filter((c) => /не приймає ключ/.test(c.body.text));
+  assert.equal(alerts().length, 1);
+  assert.equal(alerts()[0].body.reply_markup.inline_keyboard[0][0].callback_data, 'crm:1');
+  now.advance(11 * 60_000);
+  const digest = () => { const all = texts(fetchFn); return all.at(-1); };
+  await say(app, '/digest');
+  assert.match(digest(), /Не передано в KeyCRM: <b>1<\/b>/);
+  assert.match(digest(), new RegExp(`<code>/crm ${store.getOrder(1).order_number}</code>`));
+  real.keycrm = false;
+  await call(app, { url: '/telegram/webhook', headers, body: { callback_query: { id: 'cb', data: 'crm:1', from: { id: 55 }, message: { message_id: 300, chat: { id: -100500 }, text: 'T' } } } });
+  assert.match(texts(fetchFn).at(-1), /передано в KeyCRM/);
+  assert.equal(store.getOrder(1).crm_state, 'sent');
+  await say(app, '/digest');
+  assert.doesNotMatch(digest(), /Не передано в KeyCRM/);
+});
+
+test('/demand: топ відсутніх варіантів; порожній період', async () => {
+  const { app, fetchFn, store } = makeApp();
+  await say(app, '/demand');
+  assert.match(texts(fetchFn).at(-1), /ніхто не натискав/);
+  const day = new Date().toISOString().slice(0, 10);
+  store.demandHit('2025-10-05', 'monoclo', 'Худі Lexus', 'Розмір: XL');
+  store.demandHit('2025-10-05', 'monoclo', 'Худі Lexus', 'Розмір: XL');
+  await say(app, '/demand 90');
+  assert.match(texts(fetchFn).at(-1), /1\. Худі Lexus, Розмір: XL: <b>2<\/b>/);
+  assert.ok(day);
+});
+
+test('неоплачений рахунок: одне нагадування з текстом клієнту; оплачений не нагадуємо', async () => {
+  // 05.10.2025 09:00Z = 12:00 Київ, робочий час
+  const { app, fetchFn, now } = makeApp({ at: '2025-10-06T07:00:00Z', cfg: { monobankToken: 'M', publicUrl: 'https://qo.test', digestEnabled: false } });
+  await submit(app, goodBody());
+  await call(app, { url: '/telegram/webhook', headers, body: { callback_query: { id: 'cb', data: 'pay:link', from: { id: 55, first_name: 'Оля' }, message: { message_id: 101, chat: { id: -100500 }, text: 'T', entities: [] } } } });
+  const reminders = () => texts(fetchFn).filter((t) => /не оплачено вже/.test(t));
+  now.advance(2 * 3600e3);
+  await app.tick();
+  assert.equal(reminders().length, 0);
+  now.advance(1.5 * 3600e3);
+  await app.tick();
+  await app.tick();
+  assert.equal(reminders().length, 1);
+  assert.match(reminders()[0], /<code>Добрий день! Нагадуємо про передоплату .*pay\.mono\.bank/);
+});

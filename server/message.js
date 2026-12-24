@@ -332,3 +332,15 @@ export const ttnSenderPaysKeyboard = (orderId, flags = {}) => ({
 
 export const buildTtnFailedMessage = (orderNumber, reason) =>
   `⚠️ Не вдалося створити ТТН за замовленням #${escapeHtml(orderNumber)}: ${escapeHtml(reason)}\nВиправте дані й натисніть «📦 Створити ТТН» ще раз або створіть ТТН у кабінеті вручну.`;
+
+// Рахунок виставлено, а оплати немає: готовий текст-нагадування клієнту
+export function buildUnpaidReminder({ orderNumber, amountCents, kind, url, hours }) {
+  const amount = formatMoney(amountCents);
+  const client = `Добрий день! Нагадуємо про ${PAYMENT_KIND_ACC[kind] || 'оплату'} ${amount} за замовлення №${orderNumber}: ${url}. Якщо зручніше оплатити інакше або виникли питання - напишіть, допоможемо.`;
+  return [
+    `⏳ <b>Рахунок на ${escapeHtml(amount)} не оплачено вже ${hours} год</b> · замовлення #${escapeHtml(orderNumber)}`,
+    'Нагадайте клієнту (натисніть, щоб скопіювати):',
+    '',
+    `<code>${escapeHtml(client)}</code>`,
+  ].join('\n');
+}

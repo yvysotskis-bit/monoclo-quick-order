@@ -170,6 +170,7 @@ function migrate(db) {
   const paymentColumns = new Set(db.prepare('PRAGMA table_info(payments)').all().map((c) => c.name));
   if (!paymentColumns.has('modified_at')) db.exec('ALTER TABLE payments ADD COLUMN modified_at INTEGER');
   if (!paymentColumns.has('polled_at')) db.exec('ALTER TABLE payments ADD COLUMN polled_at INTEGER');
+  if (!paymentColumns.has('reminded_at')) db.exec('ALTER TABLE payments ADD COLUMN reminded_at INTEGER');
   if (!paymentColumns.has('final_amount')) db.exec('ALTER TABLE payments ADD COLUMN final_amount INTEGER');
   // Покупки з Direct для реклами на повідомлення: нік Instagram і окремий стан відправки події business_messaging
   const crmColumns = new Set(db.prepare('PRAGMA table_info(crm_purchases)').all().map((c) => c.name));
@@ -353,6 +354,31 @@ export class Store {
 
   paymentsForOrder(orderId) {
     return this.db.prepare('SELECT * FROM payments WHERE order_id = ? ORDER BY id').all(orderId);
+  }
+
+  // Замовлення, які досі не потрапили в KeyCRM (чекають повтору або спроби вичерпано)
+  crmStuck(since, before, limit = 10) {
+    const where = "crm_state IN ('pending', 'failed') AND status != 'spam' AND created_at >= ? AND created_at <= ?";
+    return {
+      n: this.db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE ${where}`).get(since, before).n,
+      numbers: this.db.prepare(`SELECT order_number FROM orders WHERE ${where} ORDER BY id DESC LIMIT ?`).all(since, before, limit).map((r) => r.order_number),
+    };
+  }
+
+  // Рахунки, які клієнт не оплатив за кілька годин: по одному нагадуванню на рахунок.
+  // Якщо за замовленням уже є новіший рахунок або оплата після цього рахунку, нагадувати нема про що
+  unpaidToRemind(createdBefore, validSince) {
+    return this.db.prepare(
+      `SELECT p.* FROM payments p JOIN orders o ON o.id = p.order_id
+       WHERE p.status IN ('created', 'processing') AND p.reminded_at IS NULL AND p.created_at <= ? AND p.created_at >= ?
+         AND o.status NOT IN ('spam', 'cancelled')
+         AND NOT EXISTS (SELECT 1 FROM payments n WHERE n.order_id = p.order_id AND n.id > p.id)
+       ORDER BY p.id LIMIT 5`,
+    ).all(createdBefore, validSince);
+  }
+
+  markPaymentReminded(id, now) {
+    this.run('UPDATE payments SET reminded_at = ? WHERE id = ?', now, id);
   }
 
   // Рахунки, що ще можна оплатити (створені після `since` і не завершені)
