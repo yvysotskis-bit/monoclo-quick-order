@@ -119,6 +119,13 @@ CREATE TABLE IF NOT EXISTS designs (
   ready INTEGER NOT NULL DEFAULT 0,
   data TEXT NOT NULL
 );
+-- Ескіз на погодженні: один на заявку, data містить лише останній варіант (server/sketches.js)
+CREATE TABLE IF NOT EXISTS sketches (
+  order_id INTEGER PRIMARY KEY,
+  token TEXT NOT NULL UNIQUE,
+  updated_at INTEGER NOT NULL,
+  data TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pay_prompts (
   message_id INTEGER PRIMARY KEY,
   order_id INTEGER NOT NULL,
@@ -261,7 +268,28 @@ export class Store {
     this.run('DELETE FROM designs WHERE id = ?', id);
   }
 
+  /* ---- ескізи на погодженні ---- */
+
+  getSketch(orderId) {
+    return this.one('SELECT * FROM sketches WHERE order_id = ?', orderId);
+  }
+
+  findSketch(token) {
+    return this.one('SELECT * FROM sketches WHERE token = ?', token);
+  }
+
+  saveSketch({ order_id: orderId, token, updated_at: updatedAt, data }) {
+    this.run('INSERT INTO sketches (order_id, token, updated_at, data) VALUES (?, ?, ?, ?) ON CONFLICT (order_id) DO UPDATE SET token = excluded.token, updated_at = excluded.updated_at, data = excluded.data',
+      orderId, token, updatedAt, JSON.stringify(data));
+  }
+
   /* ---- замовлення ---- */
+
+  // Менеджер назвав остаточну суму заявки «Свій принт»
+  setOrderPrice(id, totalCents) {
+    const order = this.getOrder(id);
+    if (order) this.run('UPDATE orders SET data = ? WHERE id = ?', JSON.stringify({ ...order.data, totalCents, priced: true }), id);
+  }
 
   findDuplicate({ clientId, fingerprint, since }) {
     if (clientId) {

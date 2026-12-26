@@ -141,7 +141,7 @@ export function createTtnService({ np, config, store, now = () => new Date() }) 
 
     const addressRef = await recipientAddress({ delivery, recipientRef: recipient.Ref, cityRef });
     const parcel = config.npParcel;
-    const info = `${d.productTitle}${(d.options || []).length ? ` (${d.options.map((o) => o.value).join(', ')})` : ''} - ${d.quantity}шт`;
+    const info = `${d.productTitle}${(d.options || []).length ? ` (${d.options.map((o) => o.value).join(', ')})` : ''} - ${d.quantity}шт${(d.more || []).map((m) => `; ${m.title} (${m.options.map((o) => o.value).join(', ')}) - ${m.quantity}шт`).join('')}`;
 
     const props = {
       // Для поштомата платник «Одержувач» заборонений правилами Нової пошти

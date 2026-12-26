@@ -111,6 +111,12 @@ export function mockFetch({ productResponse } = {}) {
     }
     if (u.startsWith('https://api.telegram.org/')) {
       if (fn.fail.telegram || (fn.fail.telegramDocument && u.endsWith('/sendDocument'))) return Response.json({ ok: false, description: 'Bad Gateway' }, { status: 502 });
+      // Файли, які менеджер надіслав у групу: fn.files[file_id] = Buffer
+      if (u.endsWith('/getFile')) return Response.json({ ok: true, result: { file_path: call.body.file_id } });
+      if (u.includes('/file/bot')) {
+        const file = fn.files[u.split('/').at(-1)];
+        return file ? new Response(file) : new Response('', { status: 404 });
+      }
       if (u.endsWith('/sendMessage')) fn.sentMessages.push(call.body);
       return Response.json({ ok: true, result: { message_id: ++messageId } });
     }
@@ -264,6 +270,7 @@ export function mockFetch({ productResponse } = {}) {
   fn.monoPolls = 0;
   fn.monoStatus = {};
   fn.sentMessages = [];
+  fn.files = {};
   fn.crmState = { orders: [], payments: [], puts: [] };
   fn.np = 0;
   fn.crmLists = [];
