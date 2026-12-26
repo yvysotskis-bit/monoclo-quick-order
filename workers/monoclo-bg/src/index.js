@@ -1,4 +1,4 @@
-// Background removal for the monoclo.com.ua print builder.
+// Background removal and AI enlarging (?up=2 or ?up=4) for the monoclo.com.ua print builder.
 // Images are processed in memory only: never stored, never logged.
 import { checkToken } from "./token.js";
 
@@ -8,6 +8,8 @@ const ORIGINS = new Set(["https://monoclo.com.ua", "https://www.monoclo.com.ua"]
 const PREVIEW = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.shopifypreview\.com$/;
 const TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_BYTES = 10 * 1024 * 1024;
+// Longest side after enlarging: 47 cm (the largest print) at 200 dpi is 3700 px
+const MAX_SIDE = 4000;
 
 const allowed = (origin) => ORIGINS.has(origin) || PREVIEW.test(origin);
 
@@ -41,6 +43,10 @@ export default {
     const { success } = await env.RL.limit({ key: request.headers.get("cf-connecting-ip") || "unknown" });
     if (!success) return json(429, { error: "limit" }, h);
 
+    const up = new URL(request.url).searchParams.get("up");
+    // Checked before the pass, so a wrong request does not burn it
+    if (up !== null && up !== "2" && up !== "4") return json(400, { error: "up" }, h);
+
     let pass;
     try {
       pass = await checkToken(new URL(request.url).searchParams.get("t"));
@@ -61,8 +67,15 @@ export default {
     if (buf.byteLength > MAX_BYTES) return json(413, { error: "size" }, h);
 
     try {
+      let transform = { segment: "foreground", width: 3000, height: 3000, fit: "scale-down" };
+      if (up) {
+        const { width, height } = await env.IMAGES.info(new Response(buf).body);
+        const k = Math.min(Number(up), MAX_SIDE / Math.max(width, height));
+        if (!(k > 1)) return json(422, { error: "large" }, h);
+        transform = { width: Math.round(width * k), height: Math.round(height * k), fit: { mode: "contain", upscale: "generate" } };
+      }
       const result = await env.IMAGES.input(new Response(buf).body)
-        .transform({ segment: "foreground", width: 3000, height: 3000, fit: "scale-down" })
+        .transform(transform)
         .output({ format: "image/webp", quality: 90 });
       const image = result.response();
       return new Response(image.body, {
