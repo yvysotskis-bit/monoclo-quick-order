@@ -67,7 +67,7 @@ const PROMPT_TTL_MS = 30 * 60 * 1000;
 // Події воронки форми, які приймає /proxy/event
 const FUNNEL_EVENTS = ['open', 'step2', 'submit', 'close_options', 'close_contacts', 'close_delivery', 'close_ready'];
 // Конструктор «Свій принт»: браузер шле кожну подію раз за візит. st_pay, st_paid і st_ok рахує сам сервер
-const STUDIO_EVENTS = ['st_open', 'st_photo', 'st_text', 'st_template', 'st_bg', 'st_model', 'st_share', 'st_remind', 'st_form', 'st_submit', 'st_elem', 'st_set', 'st_team'];
+const STUDIO_EVENTS = ['st_open', 'st_photo', 'st_text', 'st_template', 'st_bg', 'st_model', 'st_share', 'st_remind', 'st_form', 'st_submit', 'st_elem', 'st_set', 'st_team', 'st_sample'];
 const SITE_PAYER = 'клієнт на сайті';
 const STATUS_ACTION = new RegExp(`^st:(${[...STATUS_KEYS, 'reset'].join('|')})$`);
 
