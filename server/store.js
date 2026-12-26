@@ -260,8 +260,8 @@ export class Store {
     return this.db.prepare('SELECT COALESCE(SUM(bytes), 0) AS n FROM designs').get().n;
   }
 
-  saveDesign(id, { data, ready, kind = null }) {
-    this.run('UPDATE designs SET data = ?, ready = ?, kind = COALESCE(?, kind) WHERE id = ?', JSON.stringify(data), ready ? 1 : 0, kind, id);
+  saveDesign(id, { data, ready, kind = null, bytes = null }) {
+    this.run('UPDATE designs SET data = ?, ready = ?, kind = COALESCE(?, kind), bytes = COALESCE(?, bytes) WHERE id = ?', JSON.stringify(data), ready ? 1 : 0, kind, bytes, id);
   }
 
   deleteDesign(id) {

@@ -31,6 +31,14 @@ function buildShipping(d, deliveryServiceId) {
   return Object.keys(shipping).length ? shipping : undefined;
 }
 
+// Замовлення з макетом іде в Принт-хаб як індивідуальне (Юрій 26.12). Бот друку (monoclo-print-bot) упізнає такі
+// позиції за словом «Індивідуальний», а хаб дістає з назви номер макета й забирає файл для друку.
+// Лише футболка й худі: зіп-худі, дитячу футболку й постер бот прийняв би за інший виріб, тож їх подають вручну, як і досі.
+const PRINT_ITEMS = { tee: 'Футболка', hoodie: 'Худі' };
+const crmName = (title, itemKey, design, main) => (design && PRINT_ITEMS[itemKey]
+  ? `Індивідуальний Принт Monoclo · ${PRINT_ITEMS[itemKey]}${main ? ` - макет ${design.id}` : ''}`
+  : title);
+
 export function buildCrmOrder(order, { sourceId, deliveryServiceId = 0 }) {
   const d = order.data;
   const marketing = {};
@@ -54,13 +62,13 @@ export function buildCrmOrder(order, { sourceId, deliveryServiceId = 0 }) {
     buyer: { full_name: [d.name, d.surname].filter(Boolean).join(' '), phone: d.phone },
     products: [{
       sku: d.sku || undefined,
-      name: d.productTitle,
+      name: crmName(d.productTitle, d.itemKey, d.design, true),
       price: d.unitCents / 100,
       quantity: d.quantity,
       picture: absoluteUrl(d.picture),
       properties: d.options.map((o) => ({ name: o.name, value: o.value })),
     }, ...(d.more || []).map((m) => ({
-      name: m.title,
+      name: crmName(m.title, m.itemKey, d.design, false),
       price: m.unitCents / 100,
       quantity: m.quantity,
       properties: m.options.map((o) => ({ name: o.name, value: o.value })),
