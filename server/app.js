@@ -55,6 +55,7 @@ import {
 } from './message.js';
 import { createBgTokens } from './bg-token.js';
 import { createDesigns, DesignError, PART_BYTES } from './designs.js';
+import { createSketches, SketchError } from './sketches.js';
 import { buildDigestWidget } from './widget.js';
 import { buildAbReport, buildDailyDigest, buildFunnelReport, buildWeeklyReport, buildDemandReport } from './report.js';
 
@@ -65,8 +66,8 @@ const STUCK_ALERT_SEC = 10 * 60;
 const PROMPT_TTL_MS = 30 * 60 * 1000;
 // Події воронки форми, які приймає /proxy/event
 const FUNNEL_EVENTS = ['open', 'step2', 'submit', 'close_options', 'close_contacts', 'close_delivery', 'close_ready'];
-// Конструктор «Свій принт»: браузер шле кожну подію раз за візит. st_pay і st_paid рахує сам сервер
-const STUDIO_EVENTS = ['st_open', 'st_photo', 'st_text', 'st_template', 'st_bg', 'st_model', 'st_share', 'st_remind', 'st_form', 'st_submit'];
+// Конструктор «Свій принт»: браузер шле кожну подію раз за візит. st_pay, st_paid і st_ok рахує сам сервер
+const STUDIO_EVENTS = ['st_open', 'st_photo', 'st_text', 'st_template', 'st_bg', 'st_model', 'st_share', 'st_remind', 'st_form', 'st_submit', 'st_elem', 'st_set', 'st_team'];
 const SITE_PAYER = 'клієнт на сайті';
 const STATUS_ACTION = new RegExp(`^st:(${[...STATUS_KEYS, 'reset'].join('|')})$`);
 
@@ -467,7 +468,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     if (input.honeypot) return { ok: true, order_number: orderNumber(date, config.timezone) };
 
     // інший макет - це інша заявка, навіть коли телефон і виріб ті самі
-    const fingerprint = fingerprintOf({ phone: input.phone, variantId: `custom-${input.itemKey}${input.design ? `:${input.design}` : ''}`, quantity: input.quantity });
+    const fingerprint = fingerprintOf({ phone: input.phone, variantId: `custom-${input.itemKey}${input.design ? `:${input.design}` : ''}${input.more.map((m) => `+${m.itemKey}.${m.size}.${m.color}.${m.quantity}`).join('')}`, quantity: input.quantity });
     const duplicate = store.findDuplicate({ clientId: input.clientId, fingerprint, since: nowMs - DUPLICATE_WINDOW_MS });
     if (duplicate) return { ok: true, order_number: duplicate.order_number, after_hours: duplicate.data.afterHours, payable: payable(duplicate) };
     if (!store.takeHit(`phone:${input.phone}`, 3, 60 * 60_000, nowMs)) {
@@ -476,6 +477,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
 
     const afterHours = !isWorkingTime(date, config);
     const unitCents = (input.item.priceUah + input.extraUah) * 100;
+    const totalCents = unitCents * input.quantity + input.more.reduce((sum, m) => sum + m.unitCents * m.quantity, 0);
     const design = input.design ? designs.claim(input.design, input.clientId) : null;
     const order = store.insertOrder({
       orderNumber: orderNumber(date, config.timezone),
@@ -495,7 +497,8 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
         quantity: input.quantity,
         ...(input.bulk ? { bulk: true } : {}),
         unitCents,
-        totalCents: unitCents * input.quantity,
+        totalCents,
+        ...(input.more.length ? { more: input.more.map((m) => ({ title: `Свій принт · ${m.item.label}`, options: customOptions(m, config.maxQty), quantity: m.quantity, unitCents: m.unitCents })) } : {}),
         currency: config.currency,
         name: input.name,
         surname: '',
@@ -520,11 +523,49 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     if (order.data.certificate) await certificates.replyToBrief(store.getOrder(order.id));
     if (design) sendDesign(order, design).catch((err) => log.error('design to telegram failed', err.message));
     log.log(JSON.stringify({ event: 'custom', number: order.order_number, item: input.itemKey, qty: input.quantity }));
-    return { ok: true, order_number: order.order_number, after_hours: afterHours, value: (unitCents * input.quantity) / 100, payable: payable(order) };
+    return { ok: true, order_number: order.order_number, after_hours: afterHours, value: totalCents / 100, payable: payable(order) };
   }
 
   // Гурт і сертифікат рахує менеджер, тому оплати на сайті для них немає
-  const payable = (order) => Boolean(monobank) && isFull(order) && !order.data.bulk && !order.data.certificate;
+  // (priced: менеджер уже назвав суму разом з ескізом)
+  const payable = (order) => Boolean(monobank) && isFull(order) && (order.data.priced === true || (!order.data.bulk && !order.data.certificate));
+
+  const sketches = createSketches({ store, telegram, payable, supports: isFull, maxAmountUah: config.payMaxAmountUah, now, log });
+
+  function sketchHit(url, req, key, limit) {
+    const shop = authorizeProxy(url);
+    if (!store.takeHit(`${key}:${clientIp(req)}`, limit, 10 * 60_000, now().getTime())) throw new HttpError(429, 'rate_limited', 'Забагато запитів. Спробуйте трохи пізніше');
+    return shop;
+  }
+
+  async function sketchAnswer(req, url) {
+    const shop = sketchHit(url, req, 'sketch-post', 20);
+    const body = await readJson(req, 8192);
+    const { fresh, ...result } = sketches.answer({ token: body?.t, v: body?.v, act: body?.act, text: body?.text });
+    if (fresh && result.state === 'ok') store.funnelHit(dateKey(now(), config.timezone), shop.key, 'st_ok');
+    return result;
+  }
+
+  async function sketchPay(req, url) {
+    const shop = sketchHit(url, req, 'sketch-pay', 20);
+    const body = await readJson(req, 2048);
+    const order = sketches.approved(body?.t);
+    return startPayment(order, shop, `${shop.storeOrigin}/pages/konstruktor?eskiz=${body.t}&oplata=1`);
+  }
+
+  async function sketchFile(req, res, url) {
+    sketchHit(url, req, 'sketch-file', 120);
+    const f = await sketches.file(url.searchParams.get('t'), url.searchParams.get('f'));
+    res.writeHead(200, {
+      'content-type': f.mime,
+      'content-length': f.buffer.length,
+      'cache-control': 'private, max-age=86400',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'",
+      'x-robots-tag': 'noindex',
+    });
+    res.end(f.buffer);
+  }
 
   // Заявка цього ж браузера: номер сам по собі нічого не відкриває
   function ownCustomOrder(number, clientId) {
@@ -544,13 +585,18 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     const order = ownCustomOrder(body?.order_number, body?.client_id);
     if (!monobank || !isFull(order)) throw new HttpError(503, 'pay_off', 'Онлайн-оплата зараз недоступна. Менеджер надішле посилання');
     if (t - order.created_at > 24 * 3600e3 || ['spam', 'cancelled'].includes(order.status)) throw new HttpError(410, 'expired', 'Заявка вже неактивна. Напишіть менеджеру');
+    return startPayment(order, shop, `${shop.storeOrigin}/pages/konstruktor?oplata=${order.order_number}`);
+  }
+
+  async function startPayment(order, shop, redirectUrl) {
+    if (!monobank || !isFull(order)) throw new HttpError(503, 'pay_off', 'Онлайн-оплата зараз недоступна. Менеджер надішле посилання');
     if (!payable(order)) throw new HttpError(409, 'manager', 'Суму для цієї заявки підтвердить менеджер');
     const amount = order.data.totalCents - store.paidTotal(order.id);
     if (amount <= 0) return { ok: true, paid: true };
     let issued;
     try {
       issued = await once('pay', order.id, () => issuePayment({
-        order, amount, kind: 'full', actor: SITE_PAYER, redirectUrl: `${shop.storeOrigin}/pages/konstruktor?oplata=${order.order_number}`,
+        order, amount, kind: 'full', actor: SITE_PAYER, redirectUrl,
       }));
     } catch (err) {
       log.error('site payment failed', err.message);
@@ -741,6 +787,8 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
       // Менеджер написав у групі код сертифіката - відповідаємо станом і кнопкою погашення
       const m = update.message;
       if (String(m.chat?.id) === telegram.chatId && !m.from?.is_bot && await managerCommand(m)) return { ok: true };
+      // Картинка у відповідь на картку заявки «Свій принт» - це ескіз на погодження
+      if (String(m.chat?.id) === telegram.chatId && !m.from?.is_bot && await sketches.fromMessage(m, { actor: actorName(m.from), storeOrigin: config.storeOrigin })) return { ok: true };
       if (String(m.chat?.id) === telegram.chatId && !m.reply_to_message && !m.from?.is_bot && await certificates.lookupMessage(m)) return { ok: true };
       // Відповідь менеджера на прохання ввести суму
       return amountReply(m);
@@ -1635,6 +1683,10 @@ p{margin:8px 0;color:#555}</style></head>
       if (req.method === 'POST' && url.pathname === '/proxy/custom') return send(200, await submitCustom(req, url));
       if (req.method === 'POST' && url.pathname === '/proxy/custom/pay') return send(200, await payCustom(req, url));
       if (req.method === 'GET' && url.pathname === '/proxy/custom/pay') return send(200, customPayStatus(req, url));
+      if (req.method === 'GET' && url.pathname === '/proxy/sketch') { sketchHit(url, req, 'sketch', 120); return send(200, sketches.view(url.searchParams.get('t'))); }
+      if (req.method === 'POST' && url.pathname === '/proxy/sketch') return send(200, await sketchAnswer(req, url));
+      if (req.method === 'POST' && url.pathname === '/proxy/sketch/pay') return send(200, await sketchPay(req, url));
+      if (req.method === 'GET' && url.pathname === '/proxy/sketch/file') return await sketchFile(req, res, url);
       if (req.method === 'GET' && url.pathname === '/proxy/studio') { const shop = authorizeProxy(url); return send(200, { ok: true, pay: Boolean(monobank) && shop.full !== false }); }
       if (req.method === 'POST' && url.pathname === '/proxy/bg-token') return send(200, bgToken(req, url));
       if (req.method === 'GET' && url.pathname === '/bg-key') return send(200, bgTokens.publicKey());
@@ -1653,7 +1705,7 @@ p{margin:8px 0;color:#555}</style></head>
       if (req.method === 'POST' && url.pathname === '/mono/webhook') return send(200, await monoWebhook(req));
       return send(404, { ok: false, code: 'not_found' });
     } catch (err) {
-      if (err instanceof HttpError || err instanceof DesignError) {
+      if (err instanceof HttpError || err instanceof DesignError || err instanceof SketchError) {
         return send(err.status, { ok: false, code: err.code, message: err.message, field: err.field });
       }
       log.error('unhandled', err);

@@ -33,6 +33,8 @@ const PLACES = { back: 'Спина', chest: 'Груди', left: 'Лівий ру
 const ALL_PLACES = Object.keys(PLACES);
 // Постер друкується на весь аркуш, місць у нього немає
 const STUDIO_PLACES = { tee: ALL_PLACES, hoodie: ALL_PLACES, zip: ALL_PLACES, kids: ['back', 'chest'] };
+// Той самий принт на кількох речах однією заявкою, напр. футболка і худі або пара (Юрій 26.12)
+const MAX_MORE = 4;
 const FREE_PLACES = 2;
 export const EXTRA_PLACE_UAH = 200;
 
@@ -54,6 +56,20 @@ export function customItems(overrides = {}) {
   return items;
 }
 
+// Колір, розмір і місця друку однієї речі. Принт у всіх речей заявки спільний, тому місця беремо з неї,
+// але в кожного виробу вони свої (у дитячої футболки рукави не друкуємо)
+function garment(key, item, own, body) {
+  const places = Array.isArray(body.places) ? (STUDIO_PLACES[key] || []).filter((p) => body.places.includes(p)) : [];
+  const extraUah = Math.max(0, places.length - FREE_PLACES) * EXTRA_PLACE_UAH;
+  return {
+    color: item.sized ? cleanText(own.color, 30) : '',
+    size: item.sized ? cleanText(own.size, 12) : '',
+    placement: places.length ? places.map((p) => PLACES[p]).join(', ') : item.sized ? (PLACEMENTS[body.placement] || '') : '',
+    extraUah,
+    unitCents: (item.priceUah + extraUah) * 100,
+  };
+}
+
 const fail = (code, message, field) => ({ ok: false, code, message, field });
 
 function cleanUtm(raw) {
@@ -73,6 +89,14 @@ export function validateCustomBrief(body, { maxQty, items = CUSTOM_ITEMS }) {
   const item = items[itemKey];
   if (!item) return fail('item', 'Оберіть виріб', 'item');
 
+  const more = [];
+  for (const raw of Array.isArray(body.more) ? body.more.slice(0, MAX_MORE) : []) {
+    const extraKey = typeof raw?.item === 'string' ? raw.item : '';
+    const count = Number(raw?.quantity ?? 1);
+    if (!Object.hasOwn(items, extraKey) || !Number.isInteger(count) || count < 1 || count > maxQty) return fail('more', 'Перевірте додаткові речі', 'more');
+    more.push({ itemKey: extraKey, item: items[extraKey], quantity: count, ...garment(extraKey, items[extraKey], raw, body) });
+  }
+
   const quantity = Number(body.quantity ?? 1);
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > maxQty) {
     return fail('quantity', `Кількість має бути від 1 до ${maxQty}`, 'quantity');
@@ -87,11 +111,7 @@ export function validateCustomBrief(body, { maxQty, items = CUSTOM_ITEMS }) {
   const phone = normalizePhone(body.phone);
   if (!phone) return fail('phone', 'Вкажіть правильний номер телефону', 'phone');
 
-  const color = item.sized ? cleanText(body.color, 30) : '';
-  const size = item.sized ? cleanText(body.size, 12) : '';
-  const places = Array.isArray(body.places) ? (STUDIO_PLACES[itemKey] || []).filter((p) => body.places.includes(p)) : [];
-  const extraUah = Math.max(0, places.length - FREE_PLACES) * EXTRA_PLACE_UAH;
-  const placement = places.length ? places.map((p) => PLACES[p]).join(', ') : item.sized ? (PLACEMENTS[body.placement] || '') : '';
+  const { color, size, placement, extraUah } = garment(itemKey, item, body, body);
 
   // Код подарункового сертифіката (необов'язково); помилку у форматі показуємо клієнту, щоб він перевірив код
   const certificateRaw = typeof body.certificate === 'string' ? body.certificate.trim() : '';
@@ -108,7 +128,8 @@ export function validateCustomBrief(body, { maxQty, items = CUSTOM_ITEMS }) {
       itemKey,
       item,
       quantity,
-      bulk: quantity >= maxQty,
+      more,
+      bulk: quantity + more.reduce((sum, m) => sum + m.quantity, 0) >= maxQty,
       color,
       size,
       placement,

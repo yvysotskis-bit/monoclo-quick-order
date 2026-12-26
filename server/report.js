@@ -162,6 +162,10 @@ const STUDIO_USE = [
   ['st_model', 'вигляд на людині'],
   ['st_share', 'посилання другу'],
   ['st_remind', 'нагадування'],
+  ['st_elem', 'готові елементи'],
+  ['st_set', 'кілька речей'],
+  ['st_team', 'збір команди'],
+  ['st_ok', 'погоджено ескізів'],
 ];
 
 export function buildStudioReport(rows) {

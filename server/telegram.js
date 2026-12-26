@@ -49,6 +49,16 @@ export function createTelegram({ token, chatId, fetchFn }) {
       caption,
       reply_parameters: replyTo ? { message_id: replyTo, allow_sending_without_reply: true } : undefined,
     }),
+    // Картинка, яку менеджер надіслав у групу. Адреса файлу містить токен, тому в помилку вона не потрапляє
+    download: async (fileId, maxBytes) => {
+      const { file_path: filePath } = await call('getFile', { file_id: fileId });
+      const res = await fetchFn(`https://api.telegram.org/file/bot${token}/${filePath}`, { signal: AbortSignal.timeout(20000) })
+        .catch((err) => { throw new Error(`Telegram file failed: ${err.name}`); });
+      if (!res.ok) throw new Error(`Telegram file failed: ${res.status}`);
+      const buffer = Buffer.from(await res.arrayBuffer());
+      if (buffer.length > maxBytes) throw new Error('Telegram file too large');
+      return buffer;
+    },
     sendOrder: (text, replyMarkup) => call('sendMessage', {
       chat_id: chatId,
       text,

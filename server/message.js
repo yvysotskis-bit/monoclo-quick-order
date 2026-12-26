@@ -75,6 +75,7 @@ export function buildOrderMessage(o) {
     `<b>${escapeHtml(o.productTitle)}</b>`,
     ...o.options.map((p) => `${escapeHtml(p.name)}: ${escapeHtml(p.value)}`),
     `Кількість: ${o.quantity}`,
+    ...(o.more || []).flatMap((m) => ['', `<b>${escapeHtml(m.title)}</b>`, ...m.options.map((p) => `${escapeHtml(p.name)}: ${escapeHtml(p.value)}`), `Кількість: ${m.quantity}`]),
     `Сума: <b>${escapeHtml(formatMoney(o.totalCents, o.currency))}</b>`,
     '',
     `👤 ${escapeHtml([o.name, o.surname].filter(Boolean).join(' '))}`,
@@ -100,6 +101,7 @@ export function buildOrderMessage(o) {
     lines.push(o.certificate?.found && o.certificate.status === 'issued'
       ? '💰 Оплачено сертифікатом на виріб - доплата лише за дорожчий виріб'
       : '💰 Ціна орієнтовна - уточніть після ескізу');
+    if (!o.brandName) lines.push('🖌 Ескіз клієнту: надішліть картинку відповіддю на цю картку, бот дасть посилання на погодження й оплату');
   }
   lines.push('', 'Привітання клієнту (натисніть, щоб скопіювати):', `<code>${escapeHtml(buildGreeting(o))}</code>`);
   const source = describeSource(o);

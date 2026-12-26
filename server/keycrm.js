@@ -59,7 +59,12 @@ export function buildCrmOrder(order, { sourceId, deliveryServiceId = 0 }) {
       quantity: d.quantity,
       picture: absoluteUrl(d.picture),
       properties: d.options.map((o) => ({ name: o.name, value: o.value })),
-    }],
+    }, ...(d.more || []).map((m) => ({
+      name: m.title,
+      price: m.unitCents / 100,
+      quantity: m.quantity,
+      properties: m.options.map((o) => ({ name: o.name, value: o.value })),
+    }))],
   };
   const shipping = buildShipping(d, deliveryServiceId);
   if (shipping) payload.shipping = shipping;
