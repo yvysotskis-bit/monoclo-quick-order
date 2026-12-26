@@ -53,6 +53,7 @@ import {
   viberLink,
   statusKeyboard,
 } from './message.js';
+import { createBgTokens } from './bg-token.js';
 import { createDesigns, DesignError, PART_BYTES } from './designs.js';
 import { buildDigestWidget } from './widget.js';
 import { buildAbReport, buildDailyDigest, buildFunnelReport, buildWeeklyReport, buildDemandReport } from './report.js';
@@ -64,6 +65,9 @@ const STUCK_ALERT_SEC = 10 * 60;
 const PROMPT_TTL_MS = 30 * 60 * 1000;
 // Події воронки форми, які приймає /proxy/event
 const FUNNEL_EVENTS = ['open', 'step2', 'submit', 'close_options', 'close_contacts', 'close_delivery', 'close_ready'];
+// Конструктор «Свій принт»: браузер шле кожну подію раз за візит. st_pay і st_paid рахує сам сервер
+const STUDIO_EVENTS = ['st_open', 'st_photo', 'st_text', 'st_template', 'st_bg', 'st_model', 'st_share', 'st_remind', 'st_form', 'st_submit'];
+const SITE_PAYER = 'клієнт на сайті';
 const STATUS_ACTION = new RegExp(`^st:(${[...STATUS_KEYS, 'reset'].join('|')})$`);
 
 class HttpError extends Error {
@@ -132,6 +136,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
   const experiments = createExperiments({ store, config, telegram, now, log });
   const sizeAdvisor = createSizeAdvisor({ store, minSamples: config.sizeAdvisorMin ?? 5, now: () => now().getTime() });
   const backup = createBackup({ config, store, telegram, fetchFn, now, log });
+  const bgTokens = createBgTokens({ store, now });
   const designs = createDesigns({ store, dir: config.designsDir, publicUrl: config.publicUrl, now, log });
   const keycrm = config.keycrmToken
     ? createKeycrm({
@@ -463,7 +468,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
 
     const fingerprint = fingerprintOf({ phone: input.phone, variantId: `custom-${input.itemKey}`, quantity: input.quantity });
     const duplicate = store.findDuplicate({ clientId: input.clientId, fingerprint, since: nowMs - DUPLICATE_WINDOW_MS });
-    if (duplicate) return { ok: true, order_number: duplicate.order_number, after_hours: duplicate.data.afterHours };
+    if (duplicate) return { ok: true, order_number: duplicate.order_number, after_hours: duplicate.data.afterHours, payable: payable(duplicate) };
     if (!store.takeHit(`phone:${input.phone}`, 3, 60 * 60_000, nowMs)) {
       throw new HttpError(429, 'rate_limited', 'Забагато заявок з цього номера. Спробуйте пізніше');
     }
@@ -487,6 +492,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
         picture: '',
         options: customOptions(input, config.maxQty),
         quantity: input.quantity,
+        ...(input.bulk ? { bulk: true } : {}),
         unitCents,
         totalCents: unitCents * input.quantity,
         currency: config.currency,
@@ -513,7 +519,65 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     if (order.data.certificate) await certificates.replyToBrief(store.getOrder(order.id));
     if (design) sendDesign(order, design).catch((err) => log.error('design to telegram failed', err.message));
     log.log(JSON.stringify({ event: 'custom', number: order.order_number, item: input.itemKey, qty: input.quantity }));
-    return { ok: true, order_number: order.order_number, after_hours: afterHours, value: (unitCents * input.quantity) / 100 };
+    return { ok: true, order_number: order.order_number, after_hours: afterHours, value: (unitCents * input.quantity) / 100, payable: payable(order) };
+  }
+
+  // Гурт і сертифікат рахує менеджер, тому оплати на сайті для них немає
+  const payable = (order) => Boolean(monobank) && isFull(order) && !order.data.bulk && !order.data.certificate;
+
+  // Заявка цього ж браузера: номер сам по собі нічого не відкриває
+  function ownCustomOrder(number, clientId) {
+    const order = typeof number === 'string' && /^[\d-]{8,40}$/.test(number) ? store.findByNumber(number) : null;
+    if (!order || order.data.kind !== 'custom' || !order.client_id || order.client_id !== clientId) {
+      throw new HttpError(404, 'not_found', 'Заявку не знайдено');
+    }
+    return order;
+  }
+
+  // Оплата заявки одразу на сайті. Лише повна сума: річ зі своїм принтом друкують після повної передоплати (Юрій 26.12)
+  async function payCustom(req, url) {
+    const shop = authorizeProxy(url);
+    const t = now().getTime();
+    limitIp(req, t);
+    const body = await readJson(req, 2048);
+    const order = ownCustomOrder(body?.order_number, body?.client_id);
+    if (!monobank || !isFull(order)) throw new HttpError(503, 'pay_off', 'Онлайн-оплата зараз недоступна. Менеджер надішле посилання');
+    if (t - order.created_at > 24 * 3600e3 || ['spam', 'cancelled'].includes(order.status)) throw new HttpError(410, 'expired', 'Заявка вже неактивна. Напишіть менеджеру');
+    if (!payable(order)) throw new HttpError(409, 'manager', 'Суму для цієї заявки підтвердить менеджер');
+    const amount = order.data.totalCents - store.paidTotal(order.id);
+    if (amount <= 0) return { ok: true, paid: true };
+    let issued;
+    try {
+      issued = await once('pay', order.id, () => issuePayment({
+        order, amount, kind: 'full', actor: SITE_PAYER, redirectUrl: `${shop.storeOrigin}/pages/konstruktor?oplata=${order.order_number}`,
+      }));
+    } catch (err) {
+      log.error('site payment failed', err.message);
+      throw new HttpError(502, 'upstream', 'Банк не відповів. Спробуйте ще раз або дочекайтеся посилання від менеджера');
+    }
+    if (!issued) throw new HttpError(409, 'busy', 'Посилання вже створюється, зачекайте секунду');
+    if (!issued.reused) {
+      store.funnelHit(dateKey(now(), config.timezone), shop.key, 'st_pay');
+      // Менеджер бачить посилання в групі: якщо клієнт не доплатив, його можна надіслати ще раз
+      postPaymentLink(order, issued.payment, store.getOrder(order.id).tg_message_id || undefined).catch((err) => log.error('payment link notice failed', err.message));
+    }
+    return { ok: true, url: issued.payment.url };
+  }
+
+  // Клієнт повернувся з банку: банк веде сюди і після оплати, і після відмови, тому сторінка питає справжній стан
+  function customPayStatus(req, url) {
+    authorizeProxy(url);
+    if (!store.takeHit(`paystatus:${clientIp(req)}`, 60, 10 * 60_000, now().getTime())) throw new HttpError(429, 'rate_limited', 'Забагато запитів');
+    const order = ownCustomOrder(url.searchParams.get('n'), url.searchParams.get('client_id'));
+    return { ok: true, paid: store.paidTotal(order.id) >= order.data.totalCents, value: order.data.totalCents / 100 };
+  }
+
+  // Перепустка для видалення фону (server/bg-token.js)
+  function bgToken(req, url) {
+    authorizeProxy(url);
+    const token = bgTokens.issue(clientIp(req));
+    if (!token) throw new HttpError(429, 'bg_limit', 'На сьогодні ліміт видалення фону вичерпано. Дизайнер прибере фон безкоштовно');
+    return { ok: true, token };
   }
 
   // Макет фотографією, оригінали документами. Клієнт на це не чекає, а якщо Telegram не прийме файл,
@@ -745,7 +809,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
 
   // Створює рахунок (або повертає чинний на ту саму суму). Неоплачені рахунки з іншою сумою закриваються,
   // щоб клієнт не заплатив за двома посиланнями.
-  async function issuePayment({ order, amount, kind, actor }) {
+  async function issuePayment({ order, amount, kind, actor, redirectUrl = config.storeOrigin }) {
     const nowMs = now().getTime();
     const active = store.activePayments(order.id, nowMs - config.payValiditySeconds * 1000);
     const same = active.find((p) => p.amount === amount);
@@ -764,7 +828,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
       amount,
       reference: count ? `${order.order_number}-${count + 1}` : order.order_number,
       destination: `${kind === 'prepay' ? 'Передоплата за' : 'Оплата'} замовлення №${order.order_number}`,
-      redirectUrl: config.storeOrigin,
+      redirectUrl,
       webHookUrl: `${config.publicUrl}/mono/webhook`,
       validity: config.payValiditySeconds,
     });
@@ -1064,6 +1128,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
         await telegram.sendText(buildAmountMismatchMessage(order.order_number, payment.amount, body.finalAmount), { replyTo })
           .catch((e) => log.error('mismatch notice failed', e.message));
       }
+      if (payment.created_by === SITE_PAYER) store.funnelHit(dateKey(now(), config.timezone), order.data.shop || 'main', 'st_paid');
       await syncCrmPayment(payment, order);
     } else if (status === 'reversed') {
       await telegram.sendText(buildReversedMessage(order.order_number, payment.amount, !!payment.crm_synced), { replyTo })
@@ -1368,7 +1433,7 @@ p{margin:8px 0;color:#555}</style></head>
     const body = await readJson(req, 1024);
     const event = String(body?.event ?? '');
     const day = dateKey(now(), config.timezone);
-    if (FUNNEL_EVENTS.includes(event)) store.funnelHit(day, shop.key, event);
+    if (FUNNEL_EVENTS.includes(event) || STUDIO_EVENTS.includes(event)) store.funnelHit(day, shop.key, event);
     // Натиснули на варіант, якого немає в наявності: лише назва товару й варіанта, обрізані й без керівних символів
     if (event === 'soldout') {
       const clean = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
@@ -1567,6 +1632,11 @@ p{margin:8px 0;color:#555}</style></head>
       if (req.method === 'POST' && url.pathname === '/proxy/lastsize') return send(200, await lastSizes(req, url));
       if (req.method === 'POST' && url.pathname === '/proxy/submit') return send(200, await submit(req, url));
       if (req.method === 'POST' && url.pathname === '/proxy/custom') return send(200, await submitCustom(req, url));
+      if (req.method === 'POST' && url.pathname === '/proxy/custom/pay') return send(200, await payCustom(req, url));
+      if (req.method === 'GET' && url.pathname === '/proxy/custom/pay') return send(200, customPayStatus(req, url));
+      if (req.method === 'GET' && url.pathname === '/proxy/studio') { const shop = authorizeProxy(url); return send(200, { ok: true, pay: Boolean(monobank) && shop.full !== false }); }
+      if (req.method === 'POST' && url.pathname === '/proxy/bg-token') return send(200, bgToken(req, url));
+      if (req.method === 'GET' && url.pathname === '/bg-key') return send(200, bgTokens.publicKey());
       if (req.method === 'POST' && url.pathname === '/proxy/custom/photo') return send(200, await submitCustomPhoto(req, url));
       if (req.method === 'POST' && (url.pathname === '/proxy/design' || url.pathname === '/proxy/design/part')) return send(200, await designRequest(req, url));
       if (req.method === 'GET' && url.pathname === '/proxy/design') { authorizeProxy(url); return send(200, designs.open(url.searchParams.get('id'))); }

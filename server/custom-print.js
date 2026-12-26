@@ -30,7 +30,9 @@ export function sniffImage(buf) {
 
 // Місця друку з конструктора. Два місця входять у ціну, третє й кожне наступне +200 ₴ (Юрій 26.12)
 const PLACES = { back: 'Спина', chest: 'Груди', left: 'Лівий рукав', right: 'Правий рукав' };
-const STUDIO_ITEMS = ['tee', 'hoodie', 'zip'];
+const ALL_PLACES = Object.keys(PLACES);
+// Постер друкується на весь аркуш, місць у нього немає
+const STUDIO_PLACES = { tee: ALL_PLACES, hoodie: ALL_PLACES, zip: ALL_PLACES, kids: ['back', 'chest'] };
 const FREE_PLACES = 2;
 export const EXTRA_PLACE_UAH = 200;
 
@@ -87,7 +89,7 @@ export function validateCustomBrief(body, { maxQty, items = CUSTOM_ITEMS }) {
 
   const color = item.sized ? cleanText(body.color, 30) : '';
   const size = item.sized ? cleanText(body.size, 12) : '';
-  const places = STUDIO_ITEMS.includes(itemKey) && Array.isArray(body.places) ? Object.keys(PLACES).filter((p) => body.places.includes(p)) : [];
+  const places = Array.isArray(body.places) ? (STUDIO_PLACES[itemKey] || []).filter((p) => body.places.includes(p)) : [];
   const extraUah = Math.max(0, places.length - FREE_PLACES) * EXTRA_PLACE_UAH;
   const placement = places.length ? places.map((p) => PLACES[p]).join(', ') : item.sized ? (PLACEMENTS[body.placement] || '') : '';
 

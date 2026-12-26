@@ -20,6 +20,8 @@ export function buildWeeklyReport(orders, { from, to, timezone, currency = 'UAH'
     const worst = CLOSE_LABELS.filter(([key]) => by[key]).sort((a, b) => by[b[0]] - by[a[0]])[0];
     if (worst) extra.push(`Найчастіше закривають, коли ${worst[1]}: ${by[worst[0]]}`);
   }
+  const studio = buildStudioReport(funnel);
+  if (studio.length) extra.push('', ...studio);
   if (demand.length) {
     extra.push('', '<b>Хотіли, але немає в наявності</b>', ...demand.map((d) => `${escapeHtml(d.product)}, ${escapeHtml(d.variant)}: ${d.n}`));
   }
@@ -144,16 +146,52 @@ const CLOSE_LABELS = [
   ['close_ready', 'усе заповнили, але не натиснули'],
 ];
 
+// Конструктор «Свій принт»: шлях людини по кроках і чим користуються
+const STUDIO_STEPS = [
+  ['st_open', 'Побачили конструктор'],
+  ['st_photo', 'Додали картинку'],
+  ['st_form', 'Перейшли до оформлення'],
+  ['st_submit', 'Надіслали заявку'],
+  ['st_pay', 'Відкрили оплату'],
+  ['st_paid', 'Оплатили на сайті'],
+];
+const STUDIO_USE = [
+  ['st_text', 'текст'],
+  ['st_template', 'шаблон'],
+  ['st_bg', 'прибрати фон'],
+  ['st_model', 'вигляд на людині'],
+  ['st_share', 'посилання другу'],
+  ['st_remind', 'нагадування'],
+];
+
+export function buildStudioReport(rows) {
+  const by = Object.fromEntries(rows.map((r) => [r.event, r.n]));
+  const opened = by.st_open || 0;
+  if (!opened) return [];
+  const share = (n) => `${Math.round((n / opened) * 100)}%`;
+  const lines = ['<b>Конструктор принта</b>', ...STUDIO_STEPS.map(([key, label]) => `${label}: <b>${by[key] || 0}</b> (${share(by[key] || 0)})`)];
+  // Заявку можна надіслати й самим текстом, без картинки, тому найбільшу втрату шукаємо лише між сусідніми кроками до заявки
+  const drops = STUDIO_STEPS.slice(1, 4).map(([key, label], i) => ({ label, lost: (by[STUDIO_STEPS[i][0]] || 0) - (by[key] || 0) }));
+  const worst = drops.sort((a, b) => b.lost - a.lost)[0];
+  if (worst.lost > 0) lines.push(`Найбільше губимо перед кроком «${worst.label.toLowerCase()}»: ${worst.lost}`);
+  const used = STUDIO_USE.filter(([key]) => by[key]).sort((a, b) => by[b[0]] - by[a[0]]);
+  if (used.length) lines.push(`Чим користувалися: ${used.map(([key, label]) => `${label} ${by[key]}`).join(', ')}`);
+  return lines;
+}
+
 // Воронка форми за період: де саме люди закривають попап
 export function buildFunnelReport(rows, days) {
   const by = Object.fromEntries(rows.map((r) => [r.event, r.n]));
   const opened = by.open || 0;
   const title = `🔎 <b>Воронка форми за ${days} ${plural(days, 'день', 'дні', 'днів')}</b>`;
+  const studio = buildStudioReport(rows);
+  if (!opened && studio.length) return [title, '', ...studio].join('\n');
   if (!opened) return `${title}\n\nДаних ще немає: вони зʼявляться після оновлення розширення в Shopify і перших відкриттів форми.`;
   const share = (n) => `${Math.round((n / opened) * 100)}%`;
   const lines = [title, '', ...FUNNEL_LABELS.map(([key, label]) => `${label}: <b>${by[key] || 0}</b> (${share(by[key] || 0)})`)];
   const closes = CLOSE_LABELS.filter(([key]) => by[key]);
   if (closes.length) lines.push('', '<b>Закрили без замовлення</b>', ...closes.map(([key, label]) => `${label}: ${by[key]} (${share(by[key])})`));
+  if (studio.length) lines.push('', ...studio);
   return lines.join('\n');
 }
 
