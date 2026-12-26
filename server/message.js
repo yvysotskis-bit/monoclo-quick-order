@@ -92,7 +92,8 @@ export function buildOrderMessage(o) {
   if (o.body) lines.push(`📏 Зріст ${o.body.height} см, вага ${o.body.weight} кг`);
   if (o.comment) lines.push(`💬 ${escapeHtml(o.comment)}`);
   if (o.kind === 'custom') {
-    lines.push(o.photos > 0
+    if (o.design?.url) lines.push(`🖼 Макет і файли для друку: ${escapeHtml(o.design.url)}`);
+    if (!o.design || o.photos > 0) lines.push(o.photos > 0
       ? `📎 Фото від клієнта: ${o.photos} шт - нижче, відповіддю на цю картку`
       : '📎 Фото чи файли клієнт надішле в Telegram');
     if (o.certificate?.line) lines.push(escapeHtml(o.certificate.line));

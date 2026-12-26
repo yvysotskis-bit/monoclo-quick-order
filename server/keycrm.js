@@ -46,6 +46,7 @@ export function buildCrmOrder(order, { sourceId, deliveryServiceId = 0 }) {
     buyer_comment: d.comment || undefined,
     manager_comment: [
       `${d.kind === 'custom' ? 'Заявка «Свій принт»' : 'Швидке замовлення'} #${order.order_number}${d.afterHours ? ' (поза робочим часом)' : ''}. Сторінка: ${d.productUrl}`,
+      ...(d.design?.url ? [`Макет і файли для друку: ${d.design.url}`] : []),
       // Доставку дублюємо текстом: вона лишається видимою, навіть якщо KeyCRM не прийме поля доставки
       ...describeDelivery(d.delivery),
       ...(d.body ? [`Зріст ${d.body.height} см, вага ${d.body.weight} кг (підбір розміру)`] : []),

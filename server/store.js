@@ -109,6 +109,16 @@ CREATE TABLE IF NOT EXISTS certificates (
   used_note TEXT,
   UNIQUE (crm_order_id, line_key)
 );
+-- Макети конструктора «Свій принт»; самі файли лежать на диску в папці designs/<id>
+CREATE TABLE IF NOT EXISTS designs (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  bytes INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  ready INTEGER NOT NULL DEFAULT 0,
+  data TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pay_prompts (
   message_id INTEGER PRIMARY KEY,
   order_id INTEGER NOT NULL,
@@ -222,6 +232,33 @@ export class Store {
     this.run('INSERT INTO hits (key, at) VALUES (?, ?)', key, now);
     if (Math.random() < 0.02) this.run('DELETE FROM hits WHERE at < ?', now - 24 * 3600e3);
     return true;
+  }
+
+  /* ---- макети конструктора ---- */
+
+  insertDesign({ id, clientId, createdAt, bytes, kind, data }) {
+    this.run('INSERT INTO designs (id, client_id, created_at, bytes, kind, data) VALUES (?, ?, ?, ?, ?, ?)', id, clientId, createdAt, bytes, kind, JSON.stringify(data));
+  }
+
+  getDesign(id) {
+    return this.one('SELECT * FROM designs WHERE id = ?', id);
+  }
+
+  // Без data: список потрібен лише для прибирання, від найстарішого
+  designs() {
+    return this.db.prepare('SELECT id, created_at, bytes, kind, ready FROM designs ORDER BY created_at').all();
+  }
+
+  designBytes() {
+    return this.db.prepare('SELECT COALESCE(SUM(bytes), 0) AS n FROM designs').get().n;
+  }
+
+  saveDesign(id, { data, ready, kind = null }) {
+    this.run('UPDATE designs SET data = ?, ready = ?, kind = COALESCE(?, kind) WHERE id = ?', JSON.stringify(data), ready ? 1 : 0, kind, id);
+  }
+
+  deleteDesign(id) {
+    this.run('DELETE FROM designs WHERE id = ?', id);
   }
 
   /* ---- замовлення ---- */

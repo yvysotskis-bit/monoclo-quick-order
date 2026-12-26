@@ -53,6 +53,7 @@ import {
   viberLink,
   statusKeyboard,
 } from './message.js';
+import { createDesigns, DesignError, PART_BYTES } from './designs.js';
 import { buildDigestWidget } from './widget.js';
 import { buildAbReport, buildDailyDigest, buildFunnelReport, buildWeeklyReport, buildDemandReport } from './report.js';
 
@@ -131,6 +132,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
   const experiments = createExperiments({ store, config, telegram, now, log });
   const sizeAdvisor = createSizeAdvisor({ store, minSamples: config.sizeAdvisorMin ?? 5, now: () => now().getTime() });
   const backup = createBackup({ config, store, telegram, fetchFn, now, log });
+  const designs = createDesigns({ store, dir: config.designsDir, publicUrl: config.publicUrl, now, log });
   const keycrm = config.keycrmToken
     ? createKeycrm({
       token: config.keycrmToken,
@@ -467,7 +469,8 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     }
 
     const afterHours = !isWorkingTime(date, config);
-    const unitCents = input.item.priceUah * 100;
+    const unitCents = (input.item.priceUah + input.extraUah) * 100;
+    const design = input.design ? designs.claim(input.design, input.clientId) : null;
     const order = store.insertOrder({
       orderNumber: orderNumber(date, config.timezone),
       clientId: input.clientId,
@@ -495,6 +498,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
         delivery: null,
         comment: input.idea,
         photos: input.photos,
+        ...(design ? { design: { id: design.id, url: design.url } } : {}),
         certificate: certificates.forBrief(input.certificate),
         utm: input.utm,
         referrer: input.referrer,
@@ -507,8 +511,51 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
 
     await Promise.allSettled([deliverTelegram(order), deliverCrm(order)]);
     if (order.data.certificate) await certificates.replyToBrief(store.getOrder(order.id));
+    if (design) sendDesign(order, design).catch((err) => log.error('design to telegram failed', err.message));
     log.log(JSON.stringify({ event: 'custom', number: order.order_number, item: input.itemKey, qty: input.quantity }));
     return { ok: true, order_number: order.order_number, after_hours: afterHours, value: (unitCents * input.quantity) / 100 };
+  }
+
+  // Макет фотографією, оригінали документами. Клієнт на це не чекає, а якщо Telegram не прийме файл,
+  // усе лишається за посиланням у картці заявки
+  async function sendDesign(order, { id, originals }) {
+    const replyTo = store.getOrder(order.id).tg_message_id || undefined;
+    for (const key of ['sheet', ...originals]) {
+      const f = designs.file(id, key);
+      if (!f) continue;
+      const file = { buffer: f.buffer, filename: `${order.order_number}-${key === 'sheet' ? 'maket' : `original-${Number(key.slice(1))}`}.${f.ext}`, mime: f.mime };
+      const caption = `${key === 'sheet' ? '🖼 Макет' : '📎 Оригінал для друку'} до заявки #${order.order_number}`;
+      await telegram[key === 'sheet' ? 'sendFile' : 'sendDocument'](file, { caption, replyTo });
+    }
+  }
+
+  /* ---------- Макети конструктора (server/designs.js) ---------- */
+
+  async function designRequest(req, url) {
+    authorizeProxy(url);
+    const t = now().getTime();
+    const part = url.pathname === '/proxy/design/part';
+    // Окремі ліміти: великий оригінал іде десятком частин і не має з'їдати ліміт заявок
+    if (!store.takeHit(`design${part ? '-part' : ''}:${clientIp(req)}`, part ? 300 : 20, 60 * 60_000, t)) throw new HttpError(429, 'rate_limited', 'Забагато спроб. Спробуйте трохи пізніше');
+    const raw = await readJson(req, part ? Math.ceil(PART_BYTES * 1.4) + 4096 : 64 * 1024);
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return part ? designs.putPart(body) : designs.create(body, body.client_id);
+  }
+
+  function sendDesignFile(res, id, key) {
+    const f = designs.file(id, key);
+    if (!f) throw new HttpError(404, 'not_found', 'Файл не знайдено');
+    const inline = /^image\/(jpeg|png|webp)$/.test(f.mime);
+    res.writeHead(200, {
+      'content-type': f.mime,
+      'content-length': f.buffer.length,
+      'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="maket-${id}-${key}.${f.ext}"`,
+      'cache-control': 'private, max-age=86400',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'",
+      'x-robots-tag': 'noindex',
+    });
+    res.end(f.buffer);
   }
 
   // Фото до заявки «Свій принт»: браузер стискає кожне фото (до ~2000 px) і надсилає окремим запитом після заявки.
@@ -1233,6 +1280,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
       ['parcels', () => trackParcels(date)],
       ['experiments', () => experiments.tick()],
       ['backup', () => backup.run()],
+      ['designs', async () => { designs.prune(); }],
     ]);
   }
 
@@ -1520,11 +1568,21 @@ p{margin:8px 0;color:#555}</style></head>
       if (req.method === 'POST' && url.pathname === '/proxy/submit') return send(200, await submit(req, url));
       if (req.method === 'POST' && url.pathname === '/proxy/custom') return send(200, await submitCustom(req, url));
       if (req.method === 'POST' && url.pathname === '/proxy/custom/photo') return send(200, await submitCustomPhoto(req, url));
+      if (req.method === 'POST' && (url.pathname === '/proxy/design' || url.pathname === '/proxy/design/part')) return send(200, await designRequest(req, url));
+      if (req.method === 'GET' && url.pathname === '/proxy/design') { authorizeProxy(url); return send(200, designs.open(url.searchParams.get('id'))); }
+      if (req.method === 'GET' && url.pathname === '/proxy/design/file') { authorizeProxy(url); return sendDesignFile(res, url.searchParams.get('id'), url.searchParams.get('f')); }
+      const maket = req.method === 'GET' && /^\/d\/([A-Za-z0-9]{12})(?:\/([a-z0-9]{2,5}))?$/.exec(url.pathname);
+      if (maket?.[2]) return sendDesignFile(res, maket[1], maket[2]);
+      if (maket) {
+        const html = designs.page(maket[1]);
+        res.writeHead(html ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' });
+        return res.end(html || '<!doctype html><meta charset="utf-8"><p>Макет не знайдено або його термін минув.</p>');
+      }
       if (req.method === 'POST' && url.pathname === '/telegram/webhook') return send(200, await telegramWebhook(req));
       if (req.method === 'POST' && url.pathname === '/mono/webhook') return send(200, await monoWebhook(req));
       return send(404, { ok: false, code: 'not_found' });
     } catch (err) {
-      if (err instanceof HttpError) {
+      if (err instanceof HttpError || err instanceof DesignError) {
         return send(err.status, { ok: false, code: err.code, message: err.message, field: err.field });
       }
       log.error('unhandled', err);

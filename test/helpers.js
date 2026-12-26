@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { signParams } from '../server/proxy-signature.js';
 import { createApp } from '../server/app.js';
 import { openStore } from '../server/store.js';
@@ -294,7 +297,7 @@ export function makeApp({ cfg = {}, fetchOpts, at = '2025-10-05T12:00:00Z', log 
   const fetchFn = mockFetch(fetchOpts);
   const now = clock(at);
   const store = openStore(':memory:');
-  const merged = { ...config, ...cfg };
+  const merged = { designsDir: fs.mkdtempSync(path.join(os.tmpdir(), 'designs-')), ...config, ...cfg };
   const app = createApp({ config: merged, store, fetchFn, log, now });
   return { app, fetchFn, now, store, config: merged };
 }
