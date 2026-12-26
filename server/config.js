@@ -96,6 +96,8 @@ export function loadConfig(env = process.env) {
 
     // База: на Render підключіть Disk з Mount Path /data, інакше дані губляться при перезапуску
     dbPath,
+    // Файли макетів конструктора «Свій принт» лежать поруч із базою, на тому самому диску
+    designsDir: optional('DESIGNS_DIR') || path.join(path.dirname(dbPath), 'designs'),
     workerIntervalMs: number('WORKER_INTERVAL_SECONDS', 30) * 1000,
 
     // KeyCRM (необовʼязково: без ключа замовлення йдуть лише в Telegram)

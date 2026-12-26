@@ -44,6 +44,11 @@ export function createTelegram({ token, chatId, fetchFn }) {
         return upload('sendDocument', 'document', file, extra);
       }
     },
+    // Оригінал для друку завжди документом: фото Telegram стискає
+    sendDocument: (file, { caption, replyTo } = {}) => upload('sendDocument', 'document', file, {
+      caption,
+      reply_parameters: replyTo ? { message_id: replyTo, allow_sending_without_reply: true } : undefined,
+    }),
     sendOrder: (text, replyMarkup) => call('sendMessage', {
       chat_id: chatId,
       text,

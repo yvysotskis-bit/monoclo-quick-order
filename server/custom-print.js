@@ -28,6 +28,12 @@ export function sniffImage(buf) {
   return null;
 }
 
+// Місця друку з конструктора. Два місця входять у ціну, третє й кожне наступне +200 ₴ (Юрій 26.12)
+const PLACES = { back: 'Спина', chest: 'Груди', left: 'Лівий рукав', right: 'Правий рукав' };
+const STUDIO_ITEMS = ['tee', 'hoodie', 'zip'];
+const FREE_PLACES = 2;
+export const EXTRA_PLACE_UAH = 200;
+
 const PLACEMENTS = { back: 'Спина', front: 'Груди', both: 'Спина і груди' };
 const CONTROL_CHARS = /[\u0000-\u001f\u007f<>]/g;
 
@@ -81,7 +87,9 @@ export function validateCustomBrief(body, { maxQty, items = CUSTOM_ITEMS }) {
 
   const color = item.sized ? cleanText(body.color, 30) : '';
   const size = item.sized ? cleanText(body.size, 12) : '';
-  const placement = item.sized ? (PLACEMENTS[body.placement] || '') : '';
+  const places = STUDIO_ITEMS.includes(itemKey) && Array.isArray(body.places) ? Object.keys(PLACES).filter((p) => body.places.includes(p)) : [];
+  const extraUah = Math.max(0, places.length - FREE_PLACES) * EXTRA_PLACE_UAH;
+  const placement = places.length ? places.map((p) => PLACES[p]).join(', ') : item.sized ? (PLACEMENTS[body.placement] || '') : '';
 
   // Код подарункового сертифіката (необов'язково); помилку у форматі показуємо клієнту, щоб він перевірив код
   const certificateRaw = typeof body.certificate === 'string' ? body.certificate.trim() : '';
@@ -102,6 +110,8 @@ export function validateCustomBrief(body, { maxQty, items = CUSTOM_ITEMS }) {
       color,
       size,
       placement,
+      extraUah,
+      design: typeof body.design === 'string' ? body.design.slice(0, 20) : '',
       idea,
       name,
       phone,
@@ -126,6 +136,7 @@ export function customOptions(input, maxQty) {
     input.color && { name: 'Колір', value: input.color },
     input.size && { name: 'Розмір', value: input.size },
     input.placement && { name: 'Принт', value: input.placement },
+    input.extraUah > 0 && { name: 'Доплата за місця друку', value: `${input.extraUah} ₴ (уже в сумі)` },
     input.bulk && { name: 'Тираж', value: `${maxQty}+ шт (гурт, ціну рахує менеджер)` },
   ].filter(Boolean);
 }
