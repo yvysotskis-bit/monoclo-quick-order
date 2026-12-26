@@ -104,6 +104,15 @@ test('два місця без доплати; постер і чужий мак
   assert.equal(poster.json.value, 1350);
 });
 
+test('другий макет з того самого телефону за хвилину - окрема заявка, повтор того самого - ні', async () => {
+  const { app } = makeApp();
+  const one = await post(app, '/proxy/custom', brief({ design: 'AAAAAAAAAAAA', client_id: 'client-id-design-a' }));
+  const again = await post(app, '/proxy/custom', brief({ design: 'AAAAAAAAAAAA', client_id: 'client-id-design-b' }));
+  const two = await post(app, '/proxy/custom', brief({ design: 'BBBBBBBBBBBB', client_id: 'client-id-design-c' }));
+  assert.equal(again.json.order_number, one.json.order_number);
+  assert.notEqual(two.json.order_number, one.json.order_number);
+});
+
 test('прибирання: прострочені макети зникають, замовлені лишаються, а коли місця немає, йдуть найстаріші посилання', async () => {
   const { app, store, now, config } = makeApp();
   const a = await upload(app, { sheet: jpg() });

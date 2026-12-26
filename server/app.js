@@ -466,7 +466,8 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
     const input = parsed.value;
     if (input.honeypot) return { ok: true, order_number: orderNumber(date, config.timezone) };
 
-    const fingerprint = fingerprintOf({ phone: input.phone, variantId: `custom-${input.itemKey}`, quantity: input.quantity });
+    // інший макет - це інша заявка, навіть коли телефон і виріб ті самі
+    const fingerprint = fingerprintOf({ phone: input.phone, variantId: `custom-${input.itemKey}${input.design ? `:${input.design}` : ''}`, quantity: input.quantity });
     const duplicate = store.findDuplicate({ clientId: input.clientId, fingerprint, since: nowMs - DUPLICATE_WINDOW_MS });
     if (duplicate) return { ok: true, order_number: duplicate.order_number, after_hours: duplicate.data.afterHours, payable: payable(duplicate) };
     if (!store.takeHit(`phone:${input.phone}`, 3, 60 * 60_000, nowMs)) {
