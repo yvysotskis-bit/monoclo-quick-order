@@ -129,3 +129,47 @@ test('прибирання: прострочені макети зникають
   designs.prune();
   assert.equal(store.getDesign(b.id), null);
 });
+
+test('файл для друку: робить лише менеджер з ключем, хаб отримує цілий набір, у KeyCRM номер макета в назві', async () => {
+  const { app, fetchFn } = makeApp({ cfg: { keycrmToken: 'k' } });
+  const r = await upload(app, { sheet: jpg(), o1: png(400) });
+  const sent = await post(app, '/proxy/custom', brief({ design: r.id, places: ['back'], quantity: 1 }));
+  assert.equal(sent.json.ok, true);
+  await settle();
+  const crm = JSON.stringify(fetchFn.crm().find((c) => c.url.endsWith('/order')).body);
+  assert.match(crm, new RegExp(`Індивідуальний Принт Monoclo · Футболка - макет ${r.id}`));
+  const key = new RegExp(`/d/${r.id}\\?k=([\\w-]{24})`).exec(crm)[1];
+
+  // сторінка без ключа (її бачить і друг клієнта) кнопки не має
+  assert.doesNotMatch((await call(app, { method: 'GET', url: `/d/${r.id}` })).text, /Зробити файл/);
+  const page = await call(app, { method: 'GET', url: `/d/${r.id}?k=${key}` });
+  assert.match(page.text, new RegExp(`/pages/konstruktor\\?maket=${r.id}#druk=${key}`));
+  assert.equal((await call(app, { method: 'GET', url: `/d/${r.id}/print.json` })).status, 404);
+
+  const make = async (print, k = key) => {
+    const files = { p0: jpg(300), p1: print };
+    let last = await post(app, '/proxy/design/print', { id: r.id, k, files: Object.entries(files).map(([f, b]) => ({ key: f, size: b.length, name: 'спина-29x19cm', label: 'Спина, 29×19 см' })) });
+    if (!last.json.ok) return last;
+    for (const [f, b] of Object.entries(files)) {
+      for (let part = 0; part * PART_BYTES < b.length; part += 1) last = await post(app, '/proxy/design/print/part', { id: r.id, k, key: f, part, data: b.subarray(part * PART_BYTES, (part + 1) * PART_BYTES).toString('base64') });
+    }
+    return last;
+  };
+  assert.equal((await make(png(500), 'x'.repeat(24))).status, 404, 'без ключа не можна');
+  const first = png(PART_BYTES + 100);
+  assert.equal((await make(first)).json.ready, true);
+  const info = (await call(app, { method: 'GET', url: `/d/${r.id}/print.json` })).json;
+  assert.deepEqual(info.files, [{ key: 'p1', name: 'спина-29x19cm', label: 'Спина, 29×19 см', note: '', size: first.length }]);
+  assert.ok(first.equals((await call(app, { method: 'GET', url: `/d/${r.id}/p1` })).text));
+
+  // поки нова версія доходить, віддаємо стару; JPG замість PNG не приймаємо
+  await post(app, '/proxy/design/print', { id: r.id, k: key, files: [{ key: 'p0', size: 300 }, { key: 'p1', size: 600 }] });
+  assert.ok(first.equals((await call(app, { method: 'GET', url: `/d/${r.id}/p1` })).text));
+  assert.equal((await post(app, '/proxy/design/print/part', { id: r.id, k: key, key: 'p1', part: 0, data: jpg(600).toString('base64') })).status, 415);
+  const second = png(700);
+  await make(second);
+  const info2 = (await call(app, { method: 'GET', url: `/d/${r.id}/print.json` })).json;
+  assert.ok(info2.at > info.at);
+  assert.ok(second.equals((await call(app, { method: 'GET', url: `/d/${r.id}/p1` })).text));
+  assert.deepEqual((await call(app, { method: 'GET', url: signedUrl('/proxy/design', { id: r.id }) })).json.files, ['sheet', 'o1'], 'клієнту файли друку не показуємо');
+});

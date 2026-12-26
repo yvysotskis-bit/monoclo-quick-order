@@ -67,7 +67,7 @@ const PROMPT_TTL_MS = 30 * 60 * 1000;
 // Події воронки форми, які приймає /proxy/event
 const FUNNEL_EVENTS = ['open', 'step2', 'submit', 'close_options', 'close_contacts', 'close_delivery', 'close_ready'];
 // Конструктор «Свій принт»: браузер шле кожну подію раз за візит. st_pay, st_paid і st_ok рахує сам сервер
-const STUDIO_EVENTS = ['st_open', 'st_photo', 'st_text', 'st_template', 'st_bg', 'st_model', 'st_share', 'st_remind', 'st_form', 'st_submit', 'st_elem', 'st_set', 'st_team'];
+const STUDIO_EVENTS = ['st_open', 'st_photo', 'st_text', 'st_template', 'st_bg', 'st_model', 'st_share', 'st_remind', 'st_form', 'st_submit', 'st_elem', 'st_set', 'st_team', 'st_sample'];
 const SITE_PAYER = 'клієнт на сайті';
 const STATUS_ACTION = new RegExp(`^st:(${[...STATUS_KEYS, 'reset'].join('|')})$`);
 
@@ -138,7 +138,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
   const sizeAdvisor = createSizeAdvisor({ store, minSamples: config.sizeAdvisorMin ?? 5, now: () => now().getTime() });
   const backup = createBackup({ config, store, telegram, fetchFn, now, log });
   const bgTokens = createBgTokens({ store, now });
-  const designs = createDesigns({ store, dir: config.designsDir, publicUrl: config.publicUrl, now, log });
+  const designs = createDesigns({ store, dir: config.designsDir, publicUrl: config.publicUrl, storeOrigin: config.storeOrigin, now, log });
   const keycrm = config.keycrmToken
     ? createKeycrm({
       token: config.keycrmToken,
@@ -486,6 +486,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
       createdAt: nowMs,
       data: {
         kind: 'custom',
+        itemKey: input.itemKey,
         productTitle: `Свій принт · ${input.item.label}`,
         productHandle: 'vlasnyi-print-zamovlennia',
         productId: CUSTOM_PRODUCT_ID,
@@ -498,7 +499,7 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
         ...(input.bulk ? { bulk: true } : {}),
         unitCents,
         totalCents,
-        ...(input.more.length ? { more: input.more.map((m) => ({ title: `Свій принт · ${m.item.label}`, options: customOptions(m, config.maxQty), quantity: m.quantity, unitCents: m.unitCents })) } : {}),
+        ...(input.more.length ? { more: input.more.map((m) => ({ itemKey: m.itemKey, title: `Свій принт · ${m.item.label}`, options: customOptions(m, config.maxQty), quantity: m.quantity, unitCents: m.unitCents })) } : {}),
         currency: config.currency,
         name: input.name,
         surname: '',
@@ -645,11 +646,13 @@ export function createApp({ config, store, fetchFn = fetch, now = () => new Date
   async function designRequest(req, url) {
     authorizeProxy(url);
     const t = now().getTime();
-    const part = url.pathname === '/proxy/design/part';
+    const print = url.pathname.startsWith('/proxy/design/print'); // файли для друку, з ключем менеджера
+    const part = url.pathname.endsWith('/part');
     // Окремі ліміти: великий оригінал іде десятком частин і не має з'їдати ліміт заявок
     if (!store.takeHit(`design${part ? '-part' : ''}:${clientIp(req)}`, part ? 300 : 20, 60 * 60_000, t)) throw new HttpError(429, 'rate_limited', 'Забагато спроб. Спробуйте трохи пізніше');
     const raw = await readJson(req, part ? Math.ceil(PART_BYTES * 1.4) + 4096 : 64 * 1024);
     const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    if (print) return part ? designs.printPart(body) : designs.printStart(body);
     return part ? designs.putPart(body) : designs.create(body, body.client_id);
   }
 
@@ -1691,13 +1694,15 @@ p{margin:8px 0;color:#555}</style></head>
       if (req.method === 'POST' && url.pathname === '/proxy/bg-token') return send(200, bgToken(req, url));
       if (req.method === 'GET' && url.pathname === '/bg-key') return send(200, bgTokens.publicKey());
       if (req.method === 'POST' && url.pathname === '/proxy/custom/photo') return send(200, await submitCustomPhoto(req, url));
-      if (req.method === 'POST' && (url.pathname === '/proxy/design' || url.pathname === '/proxy/design/part')) return send(200, await designRequest(req, url));
+      if (req.method === 'POST' && /^\/proxy\/design(\/print)?(\/part)?$/.test(url.pathname)) return send(200, await designRequest(req, url));
       if (req.method === 'GET' && url.pathname === '/proxy/design') { authorizeProxy(url); return send(200, designs.open(url.searchParams.get('id'))); }
       if (req.method === 'GET' && url.pathname === '/proxy/design/file') { authorizeProxy(url); return sendDesignFile(res, url.searchParams.get('id'), url.searchParams.get('f')); }
       const maket = req.method === 'GET' && /^\/d\/([A-Za-z0-9]{12})(?:\/([a-z0-9]{2,5}))?$/.exec(url.pathname);
+      const printOf = req.method === 'GET' && /^\/d\/([A-Za-z0-9]{12})\/print\.json$/.exec(url.pathname);
+      if (printOf) return send(200, designs.printInfo(printOf[1]));
       if (maket?.[2]) return sendDesignFile(res, maket[1], maket[2]);
       if (maket) {
-        const html = designs.page(maket[1]);
+        const html = designs.page(maket[1], url.searchParams.get('k') || '');
         res.writeHead(html ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' });
         return res.end(html || '<!doctype html><meta charset="utf-8"><p>Макет не знайдено або його термін минув.</p>');
       }
