@@ -1,0 +1,12 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "monoclo-bg",
+  "main": "src/index.js",
+  "workers_dev": true,
+  "compatibility_date": "2026-11-25",
+  "images": { "binding": "IMAGES" },
+  "ratelimits": [
+    { "name": "RL", "namespace_id": "4101", "simple": { "limit": 10, "period": 60 } },
+    { "name": "ONCE", "namespace_id": "4102", "simple": { "limit": 1, "period": 60 } }
+  ]
+}
