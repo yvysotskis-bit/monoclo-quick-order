@@ -98,9 +98,7 @@ export function createSketches({ store, telegram, payable, supports, maxAmountUa
     return {
       ok: true,
       number: order.order_number,
-      title: order.data.productTitle,
-      options: order.data.options.map((o) => ({ name: o.name, value: o.value })),
-      quantity: order.data.quantity,
+      items: [order.data, ...(order.data.more || [])].map((d) => ({ options: d.options.map((o) => ({ name: o.name, value: o.value })), quantity: d.quantity })),
       v: s.v,
       files: s.files.length,
       note: s.note,

@@ -31,6 +31,7 @@ test('ескіз: картинка у відповідь на картку, по
   assert.equal(v.files, 1);
   assert.equal(v.note, 'Прибрали номерний знак');
   assert.equal(v.left, 1450);
+  assert.deepEqual(v.items.map((i) => [i.options[0].value, i.quantity]), [['Футболка', 1]]);
   assert.ok(!JSON.stringify(v).includes('Іван') && !JSON.stringify(v).includes('671234567'));
 
   assert.equal((await c.pay()).status, 409); // без «Друкуйте» грошей не беремо
