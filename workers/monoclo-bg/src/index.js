@@ -2,6 +2,8 @@
 // Images are processed in memory only: never stored, never logged.
 import { checkToken } from "./token.js";
 
+export { UsedPass } from "./used.js";
+
 const ORIGINS = new Set(["https://monoclo.com.ua", "https://www.monoclo.com.ua"]);
 const PREVIEW = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.shopifypreview\.com$/;
 const TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -47,8 +49,13 @@ export default {
       return json(503, { error: "key" }, h);
     }
     if (!pass) return json(401, { error: "token" }, h);
-    // One pass, one picture: a second use within a minute is refused
-    if (!(await env.ONCE.limit({ key: pass })).success) return json(401, { error: "used" }, h);
+    // One pass, one picture
+    try {
+      if (!(await env.USED.getByName(pass).take())) return json(401, { error: "used" }, h);
+    } catch (err) {
+      // The pass itself is valid: a storage failure must not stop customers
+      console.error("used", err?.message);
+    }
 
     const buf = await request.arrayBuffer();
     if (buf.byteLength > MAX_BYTES) return json(413, { error: "size" }, h);
